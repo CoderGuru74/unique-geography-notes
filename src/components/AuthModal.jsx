@@ -113,6 +113,35 @@ export default function AuthModal({
   const currentPlanObj =
     activePlans.find((p) => p.id === selectedPlan) || activePlans[0];
 
+  // Centralized access checker (works for both state `user` and fresh `targetUser` from API)
+  const checkUserAccess = (targetUser) => {
+    if (!targetUser) return false;
+    const now = new Date();
+
+    if (paperType === "PAPER_1") {
+      if (!targetUser.purchased_paper1) return false;
+      return targetUser.paper1_expires_at ? now < new Date(targetUser.paper1_expires_at) : true;
+    }
+
+    if (paperType === "PAPER_2") {
+      if (!targetUser.purchased_paper2) return false;
+      return targetUser.paper2_expires_at ? now < new Date(targetUser.paper2_expires_at) : true;
+    }
+
+    if (targetUser.has_active_pass) {
+      return targetUser.pass_expires_at ? now < new Date(targetUser.pass_expires_at) : true;
+    }
+
+    if (postId && Array.isArray(targetUser.purchased_posts)) {
+      const numericPostId = Number(postId);
+      return targetUser.purchased_posts.map(Number).includes(numericPostId);
+    }
+
+    return false;
+  };
+
+  const hasAccess = () => checkUserAccess(user);
+
   const handleSuccessAction = async () => {
     if (isTestSeries || paperType === "PAPER_1" || paperType === "PAPER_2") {
       onClose();
@@ -240,42 +269,6 @@ export default function AuthModal({
     }
   };
 
-  // Helper to check active access with 3-month expiration evaluation
-  const hasAccess = () => {
-    if (!user) return false;
-
-    const now = new Date();
-
-    if (paperType === "PAPER_1") {
-      if (!user.purchased_paper1) return false;
-      if (user.paper1_expires_at) {
-        return now < new Date(user.paper1_expires_at);
-      }
-      return true;
-    }
-
-    if (paperType === "PAPER_2") {
-      if (!user.purchased_paper2) return false;
-      if (user.paper2_expires_at) {
-        return now < new Date(user.paper2_expires_at);
-      }
-      return true;
-    }
-
-    if (user.has_active_pass) {
-      if (user.pass_expires_at) {
-        return now < new Date(user.pass_expires_at);
-      }
-      return true;
-    }
-
-    if (postId && Array.isArray(user.purchased_posts) && user.purchased_posts.includes(Number(postId))) {
-      return true;
-    }
-
-    return false;
-  };
-
   const handleAuth = async (e) => {
     e.preventDefault();
     setErrorMessage("");
@@ -303,10 +296,31 @@ export default function AuthModal({
         throw new Error(data.message || "Authentication failed");
       }
 
-      setUser(data.user);
-      localStorage.setItem("notes_user", JSON.stringify(data.user));
+      // Preserve any local valid pass/posts if backend hasn't synced yet
+      let mergedUser = { ...data.user };
+      try {
+        const localPrev = JSON.parse(localStorage.getItem("notes_user") || "{}");
+        if (localPrev.email === mergedUser.email) {
+          mergedUser = {
+            ...localPrev,
+            ...mergedUser,
+            has_active_pass: Boolean(mergedUser.has_active_pass || localPrev.has_active_pass),
+            purchased_paper1: Boolean(mergedUser.purchased_paper1 || localPrev.purchased_paper1),
+            purchased_paper2: Boolean(mergedUser.purchased_paper2 || localPrev.purchased_paper2),
+            purchased_posts: Array.from(
+              new Set([
+                ...(Array.isArray(localPrev.purchased_posts) ? localPrev.purchased_posts.map(Number) : []),
+                ...(Array.isArray(mergedUser.purchased_posts) ? mergedUser.purchased_posts.map(Number) : []),
+              ])
+            ),
+          };
+        }
+      } catch (_) {}
 
-      if (hasAccess()) {
+      setUser(mergedUser);
+      localStorage.setItem("notes_user", JSON.stringify(mergedUser));
+
+      if (checkUserAccess(mergedUser)) {
         await handleSuccessAction();
       }
     } catch (err) {
@@ -334,6 +348,10 @@ export default function AuthModal({
     const activeKey = process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID || "rzp_test_TnKpUrsGRWE0Q6";
     const isTestKey = activeKey.startsWith("rzp_test_");
 
+    // Capture exact values at click time so Razorpay callback never uses stale closure data
+    const planSnapshot = { ...currentPlanObj };
+    const numericPostId = postId ? Number(postId) : null;
+
     try {
       let orderId = null;
 
@@ -343,9 +361,12 @@ export default function AuthModal({
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
-              amount: currentPlanObj.price * 100,
+              amount: planSnapshot.price * 100,
               userId: user?.id,
+              email: user?.email,
+              planId: planSnapshot.id,
               paperType: paperType,
+              postId: numericPostId,
             }),
           });
 
@@ -360,10 +381,10 @@ export default function AuthModal({
 
       const options = {
         key: activeKey,
-        amount: currentPlanObj.price * 100,
+        amount: planSnapshot.price * 100,
         currency: "INR",
         name: "Unique Geography Notes",
-        description: `${currentPlanObj.name} (3 Months Access)`,
+        description: `${planSnapshot.name}`,
         prefill: {
           name: user?.name || "Student",
           email: user?.email || "student@gmail.com",
@@ -380,29 +401,78 @@ export default function AuthModal({
             const expiry2Months = new Date();
             expiry2Months.setMonth(expiry2Months.getMonth() + 2);
 
-            const updatedUser = {
-              ...user,
-              has_active_pass: currentPlanObj.id === "all_access" ? true : user?.has_active_pass,
-              pass_expires_at: currentPlanObj.id === "all_access" ? expiry2Months.toISOString() : user?.pass_expires_at,
-              
-              purchased_paper1: paperType === "PAPER_1" ? true : user?.purchased_paper1,
-              paper1_purchased_at: paperType === "PAPER_1" ? now.toISOString() : user?.paper1_purchased_at,
-              paper1_expires_at: paperType === "PAPER_1" ? expiry3Months.toISOString() : user?.paper1_expires_at,
+            // Always read latest user from localStorage inside async Razorpay callback
+            let latestUser = user || {};
+            try {
+              const stored = localStorage.getItem("notes_user");
+              if (stored) latestUser = { ...latestUser, ...JSON.parse(stored) };
+            } catch (_) {}
 
-              purchased_paper2: paperType === "PAPER_2" ? true : user?.purchased_paper2,
-              paper2_purchased_at: paperType === "PAPER_2" ? now.toISOString() : user?.paper2_purchased_at,
-              paper2_expires_at: paperType === "PAPER_2" ? expiry3Months.toISOString() : user?.paper2_expires_at,
+            const existingPosts = Array.isArray(latestUser.purchased_posts)
+              ? latestUser.purchased_posts.map(Number)
+              : [];
 
-              purchased_posts: postId
-                ? [...(user?.purchased_posts || []), Number(postId)]
-                : user?.purchased_posts,
+            const updatedPosts =
+              planSnapshot.id === "single" && numericPostId
+                ? Array.from(new Set([...existingPosts, numericPostId]))
+                : existingPosts;
+
+            let updatedUser = {
+              ...latestUser,
+              has_active_pass: planSnapshot.id === "all_access" ? true : Boolean(latestUser.has_active_pass),
+              pass_expires_at:
+                planSnapshot.id === "all_access"
+                  ? expiry2Months.toISOString()
+                  : latestUser.pass_expires_at,
+
+              purchased_paper1: paperType === "PAPER_1" ? true : Boolean(latestUser.purchased_paper1),
+              paper1_purchased_at: paperType === "PAPER_1" ? now.toISOString() : latestUser.paper1_purchased_at,
+              paper1_expires_at: paperType === "PAPER_1" ? expiry3Months.toISOString() : latestUser.paper1_expires_at,
+
+              purchased_paper2: paperType === "PAPER_2" ? true : Boolean(latestUser.purchased_paper2),
+              paper2_purchased_at: paperType === "PAPER_2" ? now.toISOString() : latestUser.paper2_purchased_at,
+              paper2_expires_at: paperType === "PAPER_2" ? expiry3Months.toISOString() : latestUser.paper2_expires_at,
+
+              purchased_posts: updatedPosts,
             };
 
-            setUser(updatedUser);
+            // Save locally immediately so user gets instant access
             localStorage.setItem("notes_user", JSON.stringify(updatedUser));
+            setUser(updatedUser);
+
+            // Sync payment to WordPress backend database so access persists across logins & devices
+            try {
+              const verifyRes = await fetch(`${wpUrl}/wp-json/notes-api/v1/verify-payment`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  userId: updatedUser.id,
+                  email: updatedUser.email,
+                  planId: planSnapshot.id,
+                  paperType: paperType,
+                  postId: numericPostId,
+                  amount: planSnapshot.price,
+                  razorpay_payment_id: response?.razorpay_payment_id || "",
+                  razorpay_order_id: response?.razorpay_order_id || orderId || "",
+                  razorpay_signature: response?.razorpay_signature || "",
+                }),
+              });
+
+              if (verifyRes.ok) {
+                const verifyData = await verifyRes.json();
+                if (verifyData.success && verifyData.user) {
+                  updatedUser = { ...updatedUser, ...verifyData.user };
+                  localStorage.setItem("notes_user", JSON.stringify(updatedUser));
+                  setUser(updatedUser);
+                }
+              }
+            } catch (syncErr) {
+              console.warn("Backend payment sync warning:", syncErr);
+            }
+
             await handleSuccessAction();
           } catch (err) {
-            setErrorMessage("Error unlocking plan after payment.");
+            setErrorMessage("Error unlocking plan after payment. Please contact support with your Payment ID.");
           }
         },
       };
@@ -425,7 +495,6 @@ export default function AuthModal({
     setUser(null);
   };
 
-  // Extract expiry text for UI badge if active
   const getExpiryDateString = () => {
     if (!user) return "";
     let expiryStr = null;
@@ -711,7 +780,7 @@ export default function AuthModal({
 
               <div className="flex items-center justify-center gap-2 text-[10px] text-slate-400 pt-1">
                 <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-                <span>Secured by Razorpay • 3 Months Validity</span>
+                <span>Secured by Razorpay • Instant Unlock</span>
               </div>
             </div>
           )}
