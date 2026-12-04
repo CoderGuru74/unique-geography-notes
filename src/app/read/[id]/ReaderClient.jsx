@@ -17,7 +17,10 @@ import {
   XCircle,
   RotateCcw,
   Award,
-  Clock
+  Clock,
+  Play,
+  FileText,
+  AlertCircle
 } from "lucide-react";
 import AuthModal from "../../../components/AuthModal";
 
@@ -33,6 +36,9 @@ const sanitizeSlug = (rawSlug) => {
 function decodeHtmlEntities(str) {
   if (!str) return "";
   return str
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/p>\s*<p[^>]*>/gi, "\n\n")
+    .replace(/<\/?p[^>]*>/gi, "")
     .replace(/&#8217;/g, "’")
     .replace(/&#8216;/g, "‘")
     .replace(/&#8220;/g, "“")
@@ -44,16 +50,25 @@ function decodeHtmlEntities(str) {
     .replace(/&#039;/g, "'");
 }
 
-// Interactive CBT Quiz Interface Component with Live Countdown Timer
-function CBTQuizRenderer({ quizData, postTitle, durationMinutes = 60 }) {
+// Interactive CBT Quiz Interface Component with Pre-Test Instructions & Live Countdown Timer
+function CBTQuizRenderer({ quizData, postTitle, durationMinutes = 60, customInstructions = "" }) {
+  const [hasStarted, setHasStarted] = useState(false);
+  const [agreed, setAgreed] = useState(false);
   const [userAnswers, setUserAnswers] = useState({});
   const [submitted, setSubmitted] = useState(false);
   const [timeLeft, setTimeLeft] = useState(durationMinutes * 60); // In seconds
-  const [timerRunning, setTimerRunning] = useState(true);
+  const [timerRunning, setTimerRunning] = useState(false);
 
-  // Countdown timer effect
+  // Sync timer whenever durationMinutes loads from WordPress ACF
   useEffect(() => {
-    if (!timerRunning || submitted) return;
+    if (!hasStarted) {
+      setTimeLeft(durationMinutes * 60);
+    }
+  }, [durationMinutes, hasStarted]);
+
+  // Countdown timer effect (runs ONLY after clicking Start Test)
+  useEffect(() => {
+    if (!hasStarted || !timerRunning || submitted) return;
 
     if (timeLeft <= 0) {
       setSubmitted(true);
@@ -67,9 +82,9 @@ function CBTQuizRenderer({ quizData, postTitle, durationMinutes = 60 }) {
     }, 1000);
 
     return () => clearInterval(interval);
-  }, [timeLeft, timerRunning, submitted]);
+  }, [hasStarted, timeLeft, timerRunning, submitted]);
 
-  // Format seconds into HH:MM:SS
+  // Format seconds into HH:MM:SS or MM:SS
   const formatTime = (seconds) => {
     const hrs = Math.floor(seconds / 3600);
     const mins = Math.floor((seconds % 3600) / 60);
@@ -83,6 +98,18 @@ function CBTQuizRenderer({ quizData, postTitle, durationMinutes = 60 }) {
   };
 
   if (!Array.isArray(quizData) || quizData.length === 0) return null;
+
+  const totalPossibleScore = quizData.length * 2;
+  const answeredCount = Object.keys(userAnswers).length;
+
+  const handleStartTest = () => {
+    setTimeLeft(durationMinutes * 60);
+    setHasStarted(true);
+    setTimerRunning(true);
+    if (typeof window !== "undefined") {
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+  };
 
   const handleSelectOption = (questionIdx, optionKey) => {
     if (submitted) return;
@@ -104,14 +131,14 @@ function CBTQuizRenderer({ quizData, postTitle, durationMinutes = 60 }) {
     return score;
   };
 
-  const totalPossibleScore = quizData.length * 2;
-  const answeredCount = Object.keys(userAnswers).length;
-
   const handleReset = () => {
     setUserAnswers({});
     setSubmitted(false);
     setTimeLeft(durationMinutes * 60);
     setTimerRunning(true);
+    if (typeof window !== "undefined") {
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
   };
 
   const handleSubmit = () => {
@@ -121,6 +148,104 @@ function CBTQuizRenderer({ quizData, postTitle, durationMinutes = 60 }) {
     }
   };
 
+  // SCREEN 1: Pre-Test Instructions Screen
+  if (!hasStarted) {
+    return (
+      <div className="mt-6 bg-slate-50 border border-gray-200 rounded-2xl overflow-hidden shadow-xs">
+        <div className="bg-[#0B2545] text-white p-5 sm:p-6">
+          <span className="text-[10px] font-black uppercase tracking-widest text-amber-400 block mb-1">
+            Computer Based Test (CBT) • General Instructions
+          </span>
+          <h2 className="text-lg sm:text-xl font-black">{postTitle}</h2>
+        </div>
+
+        <div className="p-5 sm:p-8 space-y-6">
+          {/* Exam Summary Cards */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="bg-white p-4 rounded-xl border border-gray-200">
+              <span className="text-[11px] font-bold text-slate-500 uppercase block">Total Questions</span>
+              <span className="text-lg font-black text-slate-900">{quizData.length} MCQs</span>
+            </div>
+            <div className="bg-white p-4 rounded-xl border border-gray-200">
+              <span className="text-[11px] font-bold text-slate-500 uppercase block">Maximum Marks</span>
+              <span className="text-lg font-black text-slate-900">{totalPossibleScore} Marks</span>
+            </div>
+            <div className="bg-white p-4 rounded-xl border border-gray-200">
+              <span className="text-[11px] font-bold text-slate-500 uppercase block">Time Limit</span>
+              <span className="text-lg font-black text-amber-600">{durationMinutes} Minutes</span>
+            </div>
+          </div>
+
+          {/* Standard & Custom Instructions */}
+          <div className="bg-white p-5 rounded-xl border border-gray-200 space-y-3 text-xs sm:text-sm text-slate-700 leading-relaxed">
+            <h3 className="text-sm font-black text-slate-900 flex items-center gap-2">
+              <FileText className="w-4 h-4 text-[#0B2545]" />
+              <span>Please read the instructions carefully before starting:</span>
+            </h3>
+
+            {customInstructions && (
+              <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 font-medium whitespace-pre-line">
+                {decodeHtmlEntities(customInstructions)}
+              </div>
+            )}
+
+            <ul className="list-disc pl-5 space-y-2">
+              <li>
+                This mock test consists of <strong>{quizData.length} multiple-choice questions</strong> with a total time limit of{" "}
+                <strong>{durationMinutes} minutes</strong>.
+              </li>
+              <li>
+                The live countdown timer will start only after you click the <strong>Start Test Now</strong> button below.
+              </li>
+              <li>
+                Each correct answer awards <strong>+2 marks</strong>. There is no negative marking unless stated otherwise.
+              </li>
+              <li>
+                Once the timer reaches <strong>00:00</strong>, your test will be automatically submitted and your scorecard with explanations will appear.
+              </li>
+              <li>
+                Avoid refreshing or closing the browser tab while attempting the test.
+              </li>
+            </ul>
+          </div>
+
+          {/* Declaration Checkbox & Start Button */}
+          <div className="pt-2 space-y-4">
+            <label className="flex items-start gap-3 p-3.5 rounded-xl bg-blue-50/70 border border-blue-200 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={agreed}
+                onChange={(e) => setAgreed(e.target.checked)}
+                className="mt-0.5 w-4 h-4 accent-[#0B2545] cursor-pointer"
+              />
+              <span className="text-xs font-bold text-slate-800 leading-snug">
+                I have read and understood all the instructions. I am ready to start the test.
+              </span>
+            </label>
+
+            <button
+              type="button"
+              onClick={handleStartTest}
+              disabled={!agreed}
+              className="w-full sm:w-auto bg-[#E5A83B] hover:bg-[#d49425] disabled:bg-slate-300 disabled:text-slate-500 text-slate-950 font-black text-xs sm:text-sm px-8 py-3.5 rounded-xl transition flex items-center justify-center gap-2 shadow-sm cursor-pointer disabled:cursor-not-allowed active:scale-95"
+            >
+              <Play className="w-4 h-4 fill-current" />
+              <span>Start Test Now</span>
+            </button>
+
+            {!agreed && (
+              <p className="text-[11px] text-slate-500 flex items-center gap-1.5">
+                <AlertCircle className="w-3.5 h-3.5 text-amber-600" />
+                <span>Tick the checkbox above to enable the Start Test button.</span>
+              </p>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // SCREEN 2: Active CBT Quiz Interface
   return (
     <div className="space-y-6 mt-6">
       {/* CBT Quiz Status & Timer Header */}
@@ -138,7 +263,7 @@ function CBTQuizRenderer({ quizData, postTitle, durationMinutes = 60 }) {
 
         {/* Live Timer Badge */}
         {!submitted ? (
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <div className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-black border transition ${
               timeLeft < 300 
                 ? "bg-red-500/20 text-red-300 border-red-500/50 animate-pulse" 
@@ -163,7 +288,8 @@ function CBTQuizRenderer({ quizData, postTitle, durationMinutes = 60 }) {
         {quizData.map((q, idx) => {
           const selectedOption = userAnswers[idx];
           const correctOption = (q.correct_option || q.correct || "").toString().toUpperCase();
-          const qText = q.question_text || q.question || `Question ${idx + 1}`;
+          const rawQText = q.question_text || q.question || `Question ${idx + 1}`;
+          const qText = decodeHtmlEntities(rawQText);
 
           const options = [
             { key: "A", text: q.option_a || q.a },
@@ -189,7 +315,8 @@ function CBTQuizRenderer({ quizData, postTitle, durationMinutes = 60 }) {
                 <span className="flex items-center justify-center w-7 h-7 rounded-xl bg-[#0B2545] text-white font-black text-xs shrink-0 mt-0.5">
                   Q{idx + 1}
                 </span>
-                <h3 className="font-extrabold text-slate-900 text-sm sm:text-base leading-snug">
+                {/* whitespace-pre-line ensures Enter / new lines render properly */}
+                <h3 className="font-extrabold text-slate-900 text-sm sm:text-base leading-relaxed whitespace-pre-line">
                   {qText}
                 </h3>
               </div>
@@ -221,9 +348,9 @@ function CBTQuizRenderer({ quizData, postTitle, durationMinutes = 60 }) {
                       disabled={submitted}
                       className={`w-full p-3.5 rounded-xl border text-xs sm:text-sm text-left flex items-center justify-between transition cursor-pointer ${optionStyle}`}
                     >
-                      <div className="flex items-center gap-2.5">
+                      <div className="flex items-start gap-2.5">
                         <span
-                          className={`w-6 h-6 rounded-lg text-xs font-black flex items-center justify-center border ${
+                          className={`w-6 h-6 rounded-lg text-xs font-black flex items-center justify-center border shrink-0 ${
                             isSelected && !submitted
                               ? "bg-amber-400 text-slate-950 border-amber-300"
                               : "border-black/10 bg-white text-slate-700"
@@ -231,11 +358,13 @@ function CBTQuizRenderer({ quizData, postTitle, durationMinutes = 60 }) {
                         >
                           {opt.key}
                         </span>
-                        <span>{opt.text}</span>
+                        <span className="whitespace-pre-line leading-relaxed">
+                          {decodeHtmlEntities(opt.text)}
+                        </span>
                       </div>
 
                       {submitted && (
-                        <div>
+                        <div className="shrink-0 ml-2">
                           {isCorrect && <CheckCircle2 className="w-4 h-4 text-emerald-700" />}
                           {isSelected && !isCorrect && <XCircle className="w-4 h-4 text-red-600" />}
                         </div>
@@ -247,11 +376,11 @@ function CBTQuizRenderer({ quizData, postTitle, durationMinutes = 60 }) {
 
               {/* Explanation section if test submitted */}
               {submitted && q.explanation && (
-                <div className="mt-4 ml-0 sm:ml-10 p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                <div className="mt-4 ml-0 sm:ml-10 p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 leading-relaxed whitespace-pre-line">
                   <span className="font-black uppercase text-[10px] text-amber-700 block mb-1">
                     Explanation:
                   </span>
-                  {q.explanation}
+                  {decodeHtmlEntities(q.explanation)}
                 </div>
               )}
             </div>
@@ -308,6 +437,7 @@ export default function ReaderClient({ rawId }) {
   const [post, setPost] = useState(null);
   const [quizQuestions, setQuizQuestions] = useState([]);
   const [quizDuration, setQuizDuration] = useState(60);
+  const [quizInstructions, setQuizInstructions] = useState("");
   const [categoryArchive, setCategoryArchive] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -361,6 +491,8 @@ export default function ReaderClient({ rawId }) {
       setError(null);
       setPost(null);
       setQuizQuestions([]);
+      setQuizDuration(60);
+      setQuizInstructions("");
       setCategoryArchive(null);
 
       let cleanSlug = resolvedSlug;
@@ -425,12 +557,18 @@ export default function ReaderClient({ rawId }) {
               }
             }
 
-            // Set duration from test_duration field or default to 60 mins
-            if (acfData?.test_duration) {
-              const parsedDuration = parseInt(acfData.test_duration, 10);
+            // Set duration from test_duration (or duration / time_limit) ACF field, or default to 60 mins
+            const rawDuration = acfData?.test_duration ?? acfData?.duration ?? acfData?.time_limit;
+            if (rawDuration !== undefined && rawDuration !== null && rawDuration !== "") {
+              const parsedDuration = parseInt(rawDuration, 10);
               if (!isNaN(parsedDuration) && parsedDuration > 0) {
                 setQuizDuration(parsedDuration);
               }
+            }
+
+            // Optional custom instructions field from ACF
+            if (acfData?.test_instructions || acfData?.instructions) {
+              setQuizInstructions(acfData.test_instructions || acfData.instructions);
             }
 
             const extractedQuestions = [];
@@ -839,12 +977,13 @@ export default function ReaderClient({ rawId }) {
               </span>
             </div>
 
-            {/* Render CBT Quiz Questions with Timer */}
+            {/* Render CBT Quiz Instructions & Questions with Timer */}
             {quizQuestions.length > 0 ? (
               <CBTQuizRenderer
                 quizData={quizQuestions}
                 postTitle={decodeHtmlEntities(post.title?.rendered || "")}
                 durationMinutes={quizDuration}
+                customInstructions={quizInstructions}
               />
             ) : (
               <div
